@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rafiq-words-v1';
+const CACHE_NAME = 'rafiq-words-v2';
 const PAGE_URL = '/';
 const EXTRA_ASSETS = ['/manifest.json', '/icon-192.png', '/icon-512.png'];
 
@@ -44,13 +44,19 @@ self.addEventListener('fetch', (event) => {
   const reqUrl = new URL(event.request.url);
   if (reqUrl.origin !== self.location.origin) return;
 
-  const isNav = event.request.mode === 'navigate' || event.request.destination === 'document';
+  // نسيب ملفات التوثيق زي assetlinks.json تعدي مباشرة بدون كاش
+  if (reqUrl.pathname.startsWith('/.well-known/')) return;
+
+  // نطبق قاعدة الصفحة الرئيسية على / أو /index.html فقط
+  const isHomeNav =
+    (event.request.mode === 'navigate' || event.request.destination === 'document') &&
+    (reqUrl.pathname === '/' || reqUrl.pathname === '/index.html');
 
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
 
-      if (isNav) {
+      if (isHomeNav) {
         const cached = await cache.match(PAGE_URL);
         const networkPromise = fetchClean(PAGE_URL)
           .then(async (fresh) => {
