@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101827">
- <link rel="manifest" href="/manifest.json">
+<link rel="manifest" href="/manifest.json">
 <title>رفيق الكلمات الإنجليزية - إعداد عبد الناصر</title>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="رفيق الكلمات">
@@ -1782,6 +1782,7 @@ placeholder="Enter your current day (1–335)"
     <option value="progress">الأكثر تقدمًا</option>
     <option value="recent">الأحدث نشاطًا</option>
     <option value="streak">أعلى سلسلة أيام</option>
+    <option value="ai">الأكثر استخدامًا للـ AI اليوم</option>
    </select>
   </div>
   <div class="dev-list" id="devUsersList"></div>
@@ -5410,9 +5411,11 @@ function lookupWordDetails(raw, contextText){
 
  if(WORD_AR_MAP[clean]) return {primary:WORD_AR_MAP[clean], extra:""};
  if(MINI_DICT[clean]) return {primary:MINI_DICT[clean], extra:""};
+ if(typeof aiWordDict!=="undefined" && aiWordDict[clean]) return {primary:aiWordDict[clean], extra:""};
  const noPos=clean.replace(/'s$/,"");
  if(WORD_AR_MAP[noPos]) return {primary:WORD_AR_MAP[noPos], extra:""};
  if(MINI_DICT[noPos]) return {primary:MINI_DICT[noPos], extra:""};
+ if(typeof aiWordDict!=="undefined" && aiWordDict[noPos]) return {primary:aiWordDict[noPos], extra:""};
  const IRREG_MAP={
   "i'm":"أنا أكون","you're":"أنت تكون","he's":"هو يكون","she's":"هي تكون","it's":"إنه/إنها",
   "we're":"نحن نكون","they're":"هم يكونون","don't":"لا (للنفي)","doesn't":"لا (للنفي)",
@@ -5433,6 +5436,7 @@ function lookupWordDetails(raw, contextText){
   if(/[؀-ۿ]/.test(v)) return {primary:v, extra:""};
   if(WORD_AR_MAP[v]) return {primary:WORD_AR_MAP[v], extra:""};
   if(MINI_DICT[v]) return {primary:MINI_DICT[v], extra:""};
+  if(typeof aiWordDict!=="undefined" && aiWordDict[v]) return {primary:aiWordDict[v], extra:""};
  }
  const candidates=[];
  if(noPos.endsWith("ies")) candidates.push(noPos.slice(0,-3)+"y");
@@ -5465,6 +5469,7 @@ function lookupWordDetails(raw, contextText){
  for(const c of candidates){
   if(WORD_AR_MAP[c]) return {primary:WORD_AR_MAP[c], extra:""};
   if(MINI_DICT[c]) return {primary:MINI_DICT[c], extra:""};
+  if(typeof aiWordDict!=="undefined" && aiWordDict[c]) return {primary:aiWordDict[c], extra:""};
  }
  return {primary:"", extra:""};
 }
@@ -5825,7 +5830,7 @@ function showWordCloudAtRect(rect, enText, arText, extraText="", contextText="")
    <div class="word-cloud-en">${escapeHtml(enText)}</div>
    <span class="word-cloud-repeat">${repeatHint}</span>
   </div>
-  <div class="word-cloud-ar">${escapeHtml(arText||"استمع للنطق الصوتي 🔊")}</div>
+  <div class="word-cloud-ar" id="wordCloudArText">${escapeHtml(arText || (showAiBtn ? T("جاري جلب الترجمة...","Translating...") : "استمع للنطق الصوتي 🔊"))}</div>
   ${extraText?`<div class="word-cloud-extra">${escapeHtml("معنى إضافي: "+extraText)}</div>`:""}
   ${showAiBtn?`<button type="button" class="word-cloud-ai-btn" id="wordCloudAiBtn">✨ ${T("شرح مبسّط وفرق المعاني (AI)","AI Usage & Differences")}</button>`:""}
  `;
@@ -5855,6 +5860,74 @@ function showWordCloudAtRect(rect, enText, arText, extraText="", contextText="")
 
  if(cloudHideTimer) clearTimeout(cloudHideTimer);
  cloudHideTimer=setTimeout(hideWordCloud,5200);
+
+ if(!arText && showAiBtn && wc === 1 && typeof quickTranslateWordViaAi === "function"){
+  const reqWord = lastCloudRawEn;
+  const reqCtx = lastCloudContext;
+  quickTranslateWordViaAi(reqWord, reqCtx).then(tr => {
+   if(cloud.hidden || lastCloudRawEn !== reqWord) return;
+   const arEl = $("wordCloudArText");
+   if(!arEl) return;
+   arEl.textContent = tr || "استمع للنطق الصوتي 🔊";
+  });
+ }
+}
+
+const _aiTrInFlight = Object.create(null);
+async function quickTranslateWordViaAi(word, context){
+ const key = normalizeAiCacheKey(word);
+ if(!key) return "";
+ if(aiWordDict[key]) return aiWordDict[key];
+ if(_aiTrInFlight[key]) return _aiTrInFlight[key];
+ const cfg = typeof getAiConfig === "function" ? getAiConfig() : {};
+ if(!cfg.proxyUrl && !cfg.apiKey) return "";
+
+ const p = (async () => {
+  try{
+   let tr = "";
+   if(cfg.proxyUrl){
+    const res = await fetch(cfg.proxyUrl, {
+     method: "POST",
+     headers: { "Content-Type": "application/json" },
+     body: JSON.stringify({
+      action: "translate_word",
+      word,
+      normalizedKey: key,
+      context: String(context || "").slice(0, 220),
+      uid: typeof getLearnerUid === "function" ? getLearnerUid() : "",
+      dayKey: getLocalDayKey()
+     })
+    });
+    const payload = await res.json().catch(() => ({}));
+    if(payload && payload.ok && payload.ar){
+     tr = String(payload.ar).trim();
+    }
+   }else if(cfg.apiKey){
+    const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+    const res = await fetch(url, {
+     method: "POST",
+     headers: { "Content-Type": "application/json", "X-goog-api-key": cfg.apiKey },
+     body: JSON.stringify({
+      contents: [{ parts: [{ text: `Translate the single English word "${word}" into concise Arabic (1 to 3 words only, no explanation).` + (context ? ` Context: "${String(context).slice(0, 180)}"` : "") }] }],
+      generationConfig: { temperature: 0.1 }
+     })
+    });
+    if(res.ok){
+     const payload = await res.json();
+     tr = String(payload?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim().replace(/^["'`]+|["'`]+$/g, "");
+    }
+   }
+   if(tr && tr.length <= 80){
+    aiWordDict[key] = tr;
+    saveAiWordDict();
+    return tr;
+   }
+  }catch(e){}
+  return "";
+ })().finally(() => { delete _aiTrInFlight[key]; });
+
+ _aiTrInFlight[key] = p;
+ return p;
 }
 
 if($("wordCloud")){
@@ -7537,6 +7610,10 @@ function buildLocalProgressSnapshot(){
   xp: doneDays * 50 + solvedSentences * 10,
   streak,
   selectedDay: state.selectedDay,
+  aiDayKey: typeof readAiUsage === "function" ? readAiUsage().dayKey : "",
+  aiUsesToday: typeof readAiUsage === "function" ? readAiUsage().today : 0,
+  aiUsesTotal: typeof readAiUsage === "function" ? readAiUsage().total : 0,
+  aiCacheHitsToday: typeof readAiUsage === "function" ? readAiUsage().cacheHitsToday : 0,
   updatedAtMs: Date.now()
  };
 }
@@ -7586,20 +7663,34 @@ function renderDevUsersList(){
  const total = devUsersCache.length;
  const dayAgo = Date.now() - 86400000;
  const activeToday = devUsersCache.filter(u => (u.updatedAtMs||0) >= dayAgo).length;
+ const todayKey = getLocalDayKey();
+ const getAiToday = u => {
+  if(typeof u.serverAiUsesToday === "number") return Math.max(0, u.serverAiUsesToday);
+  return u.aiDayKey === todayKey ? Math.max(0, u.aiUsesToday || 0) : 0;
+ };
+ const getAiCacheToday = u => {
+  if(typeof u.serverAiCacheHitsToday === "number") return Math.max(0, u.serverAiCacheHitsToday);
+  return u.aiDayKey === todayKey ? Math.max(0, u.aiCacheHitsToday || 0) : 0;
+ };
  const avgDays = total ? Math.round(devUsersCache.reduce((s,u)=>s+(u.completedDays||0),0)/total) : 0;
  const topStreak = total ? Math.max(...devUsersCache.map(u=>u.streak||0)) : 0;
+ const totalAiToday = devUsersCache.reduce((s,u)=>s+getAiToday(u),0);
+ const totalAiCacheToday = devUsersCache.reduce((s,u)=>s+getAiCacheToday(u),0);
 
  kpisEl.innerHTML = `
   <div class="dev-kpi"><b>${total}</b><span>${T("إجمالي المتعلمين","Total Learners")}</span></div>
   <div class="dev-kpi"><b>${activeToday}</b><span>${T("نشط آخر 24 س","Active 24h")}</span></div>
   <div class="dev-kpi"><b>${avgDays}</b><span>${T("متوسط الأيام","Avg Days")}</span></div>
   <div class="dev-kpi"><b>🔥 ${topStreak}</b><span>${T("أعلى سلسلة","Top Streak")}</span></div>
+  <div class="dev-kpi"><b>🤖 ${totalAiToday}</b><span>${T("طلبات AI اليوم","AI calls today")}</span></div>
+  <div class="dev-kpi"><b>⚡ ${totalAiCacheToday}</b><span>${T("من الكاش اليوم","Cache hits today")}</span></div>
  `;
 
  let items = devUsersCache.filter(u => !q || String(u.name||"").toLowerCase().includes(q) || String(u.uid||"").toLowerCase().includes(q));
  items.sort((a,b)=>{
   if(sortBy === "recent") return (b.updatedAtMs||0) - (a.updatedAtMs||0);
   if(sortBy === "streak") return (b.streak||0) - (a.streak||0);
+  if(sortBy === "ai") return getAiToday(b) - getAiToday(a) || (b.updatedAtMs||0) - (a.updatedAtMs||0);
   return (b.completedDays||0) - (a.completedDays||0) || (b.xp||0) - (a.xp||0);
  });
 
@@ -7626,6 +7717,8 @@ function renderDevUsersList(){
      <span class="dev-user-pill">✅ ${u.fullDays||0} ${T("يوم كامل","full days")}</span>
      <span class="dev-user-pill">🔥 ${u.streak||0} ${T("يوم","streak")}</span>
      <span class="dev-user-pill">⭐ ${u.xp||0} XP</span>
+     <span class="dev-user-pill">🤖 ${getAiToday(u)} ${T("AI اليوم","AI today")}</span>
+     ${getAiCacheToday(u) > 0 ? `<span class="dev-user-pill">⚡ ${getAiCacheToday(u)} ${T("كاش","cache")}</span>` : ""}
     </div>
    </div>
   `;
@@ -7797,6 +7890,79 @@ setTimeout(()=>{ fetchRemoteAppStatus(); if(getLearnerName()) syncLearnerToWorke
 const AI_PROXY_STORAGE_KEY = "abdelnaser_english_ai_proxy_v1";
 const AI_KEY_STORAGE_KEY = "abdelnaser_english_ai_key_v1";
 const AI_CACHE_KEY = "abdelnaser_english_ai_cache_v1";
+const AI_USAGE_KEY = "abdelnaser_english_ai_usage_v1";
+const AI_DICT_KEY = "abdelnaser_english_ai_dict_v1";
+
+function normalizeAiCacheKey(word){
+ return String(word || "")
+  .trim()
+  .replace(/’/g, "'")
+  .toLowerCase()
+  .replace(/\s+/g, " ")
+  .replace(/^[^a-z0-9']+|[^a-z0-9']+$/g, "");
+}
+function getLocalDayKey(dateObj = new Date()){
+ const y = dateObj.getFullYear();
+ const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+ const d = String(dateObj.getDate()).padStart(2, "0");
+ return `${y}-${m}-${d}`;
+}
+function readAiUsage(){
+ const todayKey = getLocalDayKey();
+ try{
+  const raw = JSON.parse(localStorage.getItem(AI_USAGE_KEY) || "{}");
+  const total = Math.max(0, Number(raw.total) || 0);
+  if(raw && raw.dayKey === todayKey){
+   return {
+    dayKey: todayKey,
+    today: Math.max(0, Number(raw.today) || 0),
+    cacheHitsToday: Math.max(0, Number(raw.cacheHitsToday) || 0),
+    total
+   };
+  }
+  const reset = { dayKey: todayKey, today: 0, cacheHitsToday: 0, total };
+  localStorage.setItem(AI_USAGE_KEY, JSON.stringify(reset));
+  return reset;
+ }catch(e){
+  return { dayKey: todayKey, today: 0, cacheHitsToday: 0, total: 0 };
+ }
+}
+function recordAiUsage(isCacheHit){
+ const u = readAiUsage();
+ if(isCacheHit){
+  u.cacheHitsToday = (u.cacheHitsToday || 0) + 1;
+ }else{
+  u.today = (u.today || 0) + 1;
+  u.total = (u.total || 0) + 1;
+ }
+ try{ localStorage.setItem(AI_USAGE_KEY, JSON.stringify(u)); }catch(e){}
+ if(typeof scheduleCloudSync === "function") scheduleCloudSync();
+ if(typeof syncLearnerToWorker === "function") syncLearnerToWorker();
+ return u;
+}
+
+const aiWordDict = (() => {
+ try{
+  const raw = JSON.parse(localStorage.getItem(AI_DICT_KEY) || "{}");
+  return raw && typeof raw === "object" ? raw : {};
+ }catch(e){ return {}; }
+})();
+function saveAiWordDict(){
+ try{ localStorage.setItem(AI_DICT_KEY, JSON.stringify(aiWordDict)); }catch(e){}
+}
+function mergeAiGlossary(glossary){
+ if(!glossary || typeof glossary !== "object") return;
+ let changed = false;
+ Object.entries(glossary).forEach(([k, v]) => {
+  const key = normalizeAiCacheKey(k);
+  const val = String(v || "").trim();
+  if(key && val && !aiWordDict[key]){
+   aiWordDict[key] = val;
+   changed = true;
+  }
+ });
+ if(changed) saveAiWordDict();
+}
 
 const aiExplainCache = (() => {
  try{
@@ -7834,6 +8000,7 @@ function wrapAiTapWords(text){
 function renderAiStructuredData(data){
  const body = $("aiExplainBody");
  if(!body) return;
+ if(data && data.glossary) mergeAiGlossary(data.glossary);
  const dailyUse = String(data.dailyUse || data.daily_use || "").trim();
  const sims = Array.isArray(data.similarWords || data.similar_words) ? (data.similarWords || data.similar_words) : [];
  const examples = Array.isArray(data.examples) ? data.examples : [];
@@ -7911,16 +8078,21 @@ async function requestAiWordExplanation(word, arHint, context){
   `  ],`,
   `  "examples": [`,
   `    { "en": "Short everyday English sentence.", "ar": "الترجمة العربية السهلة" }`,
-  `  ]`,
+  `  ],`,
+  `  "glossary": { "every_english_word_used": "ترجمة عربية قصيرة" }`,
   `}`,
-  `Include 2 to 3 items in similarWords and 2 to 3 items in examples. Keep Arabic natural, clear, and beginner-friendly.`
+  `Include 2 to 3 items in similarWords and 2 to 3 items in examples. In "glossary", include a short Arabic translation for the target word and every meaningful English word used in similarWords and examples (lowercase keys). Keep Arabic natural, clear, and beginner-friendly.`
  ].filter(Boolean).join("\n");
+
+ const normalizedKey = normalizeAiCacheKey(word);
+ const uid = typeof getLearnerUid === "function" ? getLearnerUid() : "";
+ const dayKey = getLocalDayKey();
 
  if(cfg.proxyUrl){
   const res = await fetch(cfg.proxyUrl, {
    method: "POST",
    headers: { "Content-Type": "application/json" },
-   body: JSON.stringify({ word, arHint, context, prompt })
+   body: JSON.stringify({ word, normalizedKey, arHint, context, prompt, uid, dayKey, forceRefresh: Boolean(window._aiForceRefresh) })
   });
   let payload = null;
   try{ payload = await res.json(); }catch(e){}
@@ -7928,13 +8100,17 @@ async function requestAiWordExplanation(word, arHint, context){
    throw new Error(typeof payload.error === "string" ? payload.error : (payload.error.message || ("HTTP " + res.status)));
   }
   if(!res.ok) throw new Error("Proxy HTTP " + res.status);
-  if(payload && (payload.dailyUse || payload.daily_use || (Array.isArray(payload.similarWords) && payload.similarWords.length) || (Array.isArray(payload.examples) && payload.examples.length))) return payload;
+  if(payload && (payload.dailyUse || payload.daily_use || (Array.isArray(payload.similarWords) && payload.similarWords.length) || (Array.isArray(payload.examples) && payload.examples.length))){
+   if(payload.glossary) mergeAiGlossary(payload.glossary);
+   return { ...payload, _cached: Boolean(payload.cached) };
+  }
   const txt = payload?.text || payload?.candidates?.[0]?.content?.parts?.[0]?.text || "";
   const parsed = parseAiJsonResponse(txt);
   if(!parsed.dailyUse && !parsed.daily_use && !(parsed.similarWords||[]).length && !(parsed.examples||[]).length && !parsed.rawText){
    throw new Error(T("استجابة فارغة من الوسيط (تأكد من حفظ GEMINI_API_KEY في Cloudflare)","Empty response from worker (check GEMINI_API_KEY in Cloudflare)"));
   }
-  return parsed;
+  if(parsed.glossary) mergeAiGlossary(parsed.glossary);
+  return { ...parsed, _cached: Boolean(payload && payload.cached) };
  }
  if(cfg.apiKey){
   const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
@@ -7949,7 +8125,9 @@ async function requestAiWordExplanation(word, arHint, context){
   if(!res.ok) throw new Error("Gemini HTTP " + res.status);
   const payload = await res.json();
   const txt = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-  return parseAiJsonResponse(txt);
+  const parsed = parseAiJsonResponse(txt);
+  if(parsed.glossary) mergeAiGlossary(parsed.glossary);
+  return { ...parsed, _cached: false };
  }
  return null;
 }
@@ -8251,9 +8429,11 @@ async function openAiWordModal(word, context="", forceRefresh=false){
  backdrop.hidden = false;
  requestAnimationFrame(() => backdrop.classList.add("show"));
 
- const cacheKey = cleanWord.toLowerCase();
+ const cacheKey = normalizeAiCacheKey(cleanWord);
  if(!forceRefresh && aiExplainCache[cacheKey]){
   if(cfgBox) cfgBox.hidden = true;
+  recordAiUsage(true);
+  if(srcNote) srcNote.textContent = T("⚡ من الذاكرة المخبأة (بدون طلب جديد)","⚡ Served from cache (no new call)");
   renderAiStructuredData(aiExplainCache[cacheKey]);
   return;
  }
@@ -8267,12 +8447,23 @@ async function openAiWordModal(word, context="", forceRefresh=false){
  if(cfgBox) cfgBox.hidden = true;
  body.innerHTML = `<div class="ai-loading"><div class="ai-spinner"></div><div>${T("جاري تحضير الشرح وفرق المعاني...","Preparing explanation & word differences...")}</div></div>`;
  try{
+  window._aiForceRefresh = Boolean(forceRefresh);
   const result = await requestAiWordExplanation(cleanWord, arHint, currentAiContext);
+  window._aiForceRefresh = false;
   if(currentAiWord !== cleanWord) return;
   if(result){
-   aiExplainCache[cacheKey] = result;
+   const wasCached = Boolean(result._cached);
+   const cleanResult = { ...result };
+   delete cleanResult._cached;
+   aiExplainCache[cacheKey] = cleanResult;
    saveAiCache();
-   renderAiStructuredData(result);
+   recordAiUsage(wasCached);
+   if(srcNote){
+    srcNote.textContent = wasCached
+     ? T("⚡ من كاش السيرفر المشترك (بدون طلب جديد)","⚡ Shared server cache (no new Gemini call)")
+     : (cfg.proxyUrl ? T("متصل بالوسيط السحابي · تم حفظ الشرح للجميع","Connected via Cloud Proxy · Cached for all") : T("متصل بمفتاحك الشخصي · تم حفظ الشرح محليًا","Connected via Personal Key · Cached locally"));
+   }
+   renderAiStructuredData(cleanResult);
   }
  }catch(err){
   if(currentAiWord !== cleanWord) return;
